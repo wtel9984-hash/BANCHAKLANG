@@ -1,0 +1,219 @@
+================================================================================
+คู่มืออธิบายโค้ด Backend ระบบบัญชาคลัง (BanchaKlang) สำหรับอ่านทำความเข้าใจ
+เทคโนโลยี: Python + FastAPI + SQLModel (SQLite -> พร้อมเปลี่ยนเป็น PostgreSQL)
+================================================================================
+
+1. ภาพรวม: 4 ไฟล์ในโฟลเดอร์ Backend/ เชื่อมต่อกันอย่างไร
+--------------------------------------------------------------------------------
+Backend/
+├── requirements.txt   -> รายชื่อไลบรารีที่ต้องติดตั้งก่อนรันโปรเจกต์
+├── database.py        -> ตัวเชื่อมฐานข้อมูล + สร้างตาราง + เปิด/ปิด Session
+├── models.py          -> โครงสร้างตารางทั้ง 11 ตาราง (ตรงตาม ER Diagram)
+└── main.py            -> ตัวเซิร์ฟเวอร์ FastAPI และ API Endpoints ทั้งหมด
+
+ลำดับการไหลของข้อมูล:
+[Frontend / Swagger UI]
+        |  (ส่งคำขอ HTTP: GET / POST / PUT / DELETE)
+        v
+    [main.py]          -> รับคำขอ, ตรวจสอบข้อมูลด้วย Model, เรียก Session
+        |
+   +----+----+
+   v         v
+[models.py] [database.py] -> แปลงข้อมูลเป็นคำสั่ง SQL ผ่าน SQLModel Engine
+        |
+        v
+   [database.db]       -> ไฟล์ฐานข้อมูล SQLite (หรือ PostgreSQL ในอนาคต)
+
+
+================================================================================
+2. อธิบายทีละไฟล์แบบเจาะลึก
+================================================================================
+
+--------------------------------------------------------------------------------
+ไฟล์ที่ 1: Backend/requirements.txt
+--------------------------------------------------------------------------------
+ไฟล์นี้บอก pip ว่าโปรเจกต์ต้องใช้ไลบรารีอะไรบ้าง:
+
+- fastapi[standard] : เฟรมเวิร์กสร้าง Web API ที่เร็วและสร้างหน้าทดสอบ /docs ให้อัตโนมัติ
+                      ([standard] จะแถมเครื่องมือรัน `fastapi dev` มาให้ด้วย)
+- sqlmodel          : ไลบรารีที่รวม SQLAlchemy (คุยกับฐานข้อมูล) + Pydantic (ตรวจข้อมูล API)
+                      ไว้ใน Class เดียว ทำให้ไม่ต้องเขียน Model ซ้ำ 2 รอบ
+- uvicorn           : ASGI Server ตัวจริงที่ทำหน้าที่เปิดพอร์ต 8000 รับ Request ให้ FastAPI
+- psycopg[binary]   : (คอมเมนต์ไว้ก่อน) ไดรเวอร์สำหรับเชื่อมต่อ PostgreSQL เมื่อพร้อมใช้จริง
+
+
+--------------------------------------------------------------------------------
+ไฟล์ที่ 2: Backend/database.py
+--------------------------------------------------------------------------------
+ทำหน้าที่จัดการ "การเชื่อมต่อฐานข้อมูล" ทั้งหมด:
+
+1) sqlite_file_name = "database.db"
+   sqlite_url = f"sqlite:///{sqlite_file_name}"
+   - กำหนดให้ใช้ฐานข้อมูลแบบไฟล์ชื่อ database.db อยู่ในโฟลเดอร์ Backend/
+   - ยังไม่ต้องติดตั้งโปรแกรม PostgreSQL ก็รันทดสอบได้ทันที
+
+2) connect_args = {"check_same_thread": False}
+   - กฎเฉพาะของ SQLite: ปกติ SQLite ยอมให้เข้าถึงจาก Thread เดียว
+   - แต่ FastAPI รับหลาย Request พร้อมกันได้ จึงต้องตั้งค่านี้เพื่อให้ทำงานร่วมกันได้ไม่ Error
+
+3) engine = create_engine(sqlite_url, echo=True, connect_args=connect_args)
+   - engine คือ "ตัวกลางหลัก" ที่สื่อสารกับฐานข้อมูล
+   - echo=True คือให้พิมพ์คำสั่ง SQL จริง ๆ ออกมาที่ Terminal ทุกครั้งที่ทำงาน
+     (ดีมากสำหรับตอนเรียนและตรวจสอบว่าโค้ดส่ง SQL อะไรไปหาฐานข้อมูล)
+
+4) def create_db_and_tables():
+       SQLModel.metadata.create_all(engine)
+   - สั่งให้ SQLModel อ่านทุก Class ที่มี table=True ใน models.py
+   - แล้วสร้างตารางจริง (CREATE TABLE IF NOT EXISTS ...) ลงใน database.db ให้อัตโนมัติ
+
+5) def get_session():
+       with Session(engine) as session:
+           yield session
+   - Session คือ "พื้นที่ทำงานชั่วคราว" สำหรับอ่าน/เขียนฐานข้อมูลในแต่ละ Request
+   - คำว่า yield ทำให้ FastAPI เปิด Session ตอนเริ่ม Request และปิด Session ให้เองทันทีเมื่อจบ
+
+
+--------------------------------------------------------------------------------
+ไฟล์ที่ 3: Backend/models.py
+--------------------------------------------------------------------------------
+ทำหน้าที่แปลง "ER Diagram ทั้ง 11 ตาราง" ให้กลายเป็น Python Class ด้วย SQLModel:
+
+คำสำคัญที่เจอบ่อยในไฟล์นี้:
+- class Customer(SQLModel, table=True):
+  สืบทอดจาก SQLModel และใส่ table=True เพื่อบอกว่าเป็น "ตารางจริงในฐานข้อมูล"
+- __tablename__ = "customers"
+  กำหนดชื่อตารางในฐานข้อมูลให้ตรงตาม ER Diagram เป๊ะ ๆ
+- Field(primary_key=True)
+  กำหนดเป็นคีย์หลัก (PK) ห้ามซ้ำ ห้ามว่าง
+- Field(default=None, primary_key=True) (ใช้กับ id: int | None)
+  ใช้กับตารางที่ให้ฐานข้อมูลรันเลขอัตโนมัติ (AUTO_INCREMENT) เช่น document_items, delivery_logs
+- Field(foreign_key="customers.id")
+  กำหนดเป็นคีย์นอก (FK) เชื่อมไปยังคอลัมน์ id ของตาราง customers
+- Field(index=True)
+  สร้างดัชนี (Index) ให้คอลัมน์ที่ถูกค้นหาบ่อย เพื่อช่วยให้ Query เร็วขึ้น
+- str | None = None
+  หมายถึงคอลัมน์นี้ "เว้นว่างได้ (Nullable)" ถ้าไม่ส่งมาก็ให้เป็น None
+- Decimal = Field(default=Decimal("0.00"))
+  ใช้กับตัวเลขการเงิน (ราคาขาย, ต้นทุน, ยอดชำระ) เพื่อไม่ให้เกิดทศนิยมคลาดเคลื่อนแบบ float
+
+สรุปทั้ง 11 ตารางใน models.py:
+ 1. Role          (roles)           : บทบาทผู้ใช้งาน (OWNER, SALES, INVENTORY)
+ 2. Customer      (customers)       : ข้อมูลลูกค้าและรูปแบบ VAT ประจำ
+ 3. Product       (products)        : สินค้าในคลังแบบแพ็ก ราคาทุน ราคาขาย จุดแจ้งเตือน
+ 4. Document      (documents)       : เอกสารธุรกิจ (QT, INV, DO, REC)
+ 5. Requirement   (requirements)    : ความต้องการลูกค้า (FK -> customers, documents)
+ 6. DocumentItem  (document_items)  : รายการสินค้าในเอกสาร (FK -> documents, products)
+ 7. DeliveryLog   (delivery_logs)   : ประวัติการจัดส่งสินค้าแต่ละรอบ (FK -> documents)
+ 8. PaymentLog    (payment_logs)    : ประวัติการชำระเงินแต่ละงวด (FK -> documents)
+ 9. ReturnRecord  (returns)         : สินค้าตีกลับและชำรุด (FK -> documents, products)
+10. StockLog      (stock_logs)      : ประวัติรับเข้าและปรับยอดสต็อก (FK -> products)
+11. AuditLog      (audit_logs)      : ประวัติการใช้งานระบบ (FK -> roles)
+
+
+--------------------------------------------------------------------------------
+ไฟล์ที่ 4: Backend/main.py
+--------------------------------------------------------------------------------
+ทำหน้าที่เป็น "ตัวรับ-ส่ง API" ของเซิร์ฟเวอร์ FastAPI:
+
+1) lifespan(app):
+   - ฟังก์ชันที่ทำงาน "ครั้งเดียวตอนเปิดเซิร์ฟเวอร์"
+   - เรียก create_db_and_tables() เพื่อสร้างไฟล์ database.db และตารางทั้ง 11 ตารางทันที
+
+2) CORSMiddleware:
+   - อนุญาตให้เว็บฝั่ง Frontend (ที่รันคนละพอร์ต เช่น localhost:5173 หรือ Live Server)
+     สามารถส่งคำขอ API มายัง Backend (localhost:8000) ได้โดยไม่ติดบล็อกของเบราว์เซอร์
+
+3) Depends(get_session):
+   - ระบบ Dependency Injection ของ FastAPI
+   - ทุก Endpoint จะได้รับตัวแปร session พร้อมใช้งาน โดยไม่ต้องเขียนเปิด-ปิดเองทุกฟังก์ชัน
+
+4) รูปแบบการทำงานของ CRUD (Create, Read, Update, Delete):
+   - GET    /products/              : ดึงรายการทั้งหมดด้วย session.exec(select(Product)).all()
+   - GET    /products/{product_id}  : ดึงทีละรายการด้วย session.get(Product, product_id)
+                                      ถ้าไม่เจอจะส่ง 404 ด้วย HTTPException(status_code=404)
+   - POST   /products/              : เพิ่มข้อมูลใหม่ด้วย session.add() -> commit() -> refresh()
+   - PUT    /products/{product_id}  : แก้ไขข้อมูลเดิมด้วย model_dump() + setattr() -> commit()
+   - DELETE /products/{product_id}  : ลบข้อมูลด้วย session.delete() -> commit()
+
+5) Query Parameter สำหรับกรองข้อมูล (เช่น document-items, delivery-logs, stock-logs):
+   - ตัวอย่าง: GET /document-items/?document_id=QT-202611-004
+   - จะดึงเฉพาะรายการสินค้าของเอกสารใบนั้นออกมาด้วย .where(...)
+
+
+================================================================================
+3. วิธีติดตั้งและรันเซิร์ฟเวอร์เพื่อทดสอบ (PowerShell)
+================================================================================
+1) เข้าไปในโฟลเดอร์ Backend:
+       cd Backend
+
+2) สร้างสภาพแวดล้อมเสมือน (Virtual Environment) และเปิดใช้งาน:
+       python -m venv .venv
+       .\.venv\Scripts\Activate.ps1
+
+   (ถ้าขึ้นแจ้งเตือนสีแดงเรื่อง Execution Policy ให้รันคำสั่งนี้ก่อน 1 ครั้ง:
+    Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser)
+
+3) ติดตั้งไลบรารีทั้งหมด:
+       pip install -r requirements.txt
+
+4) รันเซิร์ฟเวอร์ FastAPI:
+       fastapi dev main.py
+
+   (เมื่อรันสำเร็จ จะเห็นไฟล์ database.db ถูกสร้างขึ้นในโฟลเดอร์ Backend/ อัตโนมัติ)
+
+5) เปิดหน้าทดสอบ API (Swagger UI) บนเบราว์เซอร์:
+       http://127.0.0.1:8000/docs
+
+
+================================================================================
+4. ตัวอย่างการทดลองยิงข้อมูลในหน้า /docs (ลองตามลำดับนี้)
+================================================================================
+หมายเหตุ: เนื่องจากมี Foreign Key ให้เพิ่มข้อมูลตารางแม่ (roles, customers, products)
+ก่อนแล้วค่อยเพิ่มตารางลูก (documents, document-items)
+
+ตัวอย่างที่ 1: กด POST /customers/ -> Try it out -> ใส่ JSON:
+{
+  "id": "CUS-001",
+  "name": "โรงเรียนสาธิตวิทยาการ",
+  "type": "สถานศึกษา",
+  "contact_name": "อ.พรทิพย์",
+  "phone": "02-555-1234",
+  "tax_id": "0994000158721",
+  "credit_term": "30 วัน",
+  "default_vat": "แยก VAT 7%",
+  "address": "กรุงเทพฯ",
+  "total_purchase": 0
+}
+
+ตัวอย่างที่ 2: กด POST /products/ -> Try it out -> ใส่ JSON:
+{
+  "id": "PAP-001",
+  "name": "กระดาษถ่ายเอกสาร A4 80 แกรม",
+  "category": "หมวดกระดาษและสมุด",
+  "unit": "ลัง (5 รีม)",
+  "cost_price": 460,
+  "selling_price": 590,
+  "stock": 65,
+  "min_stock": 20,
+  "location": "โซน B-01"
+}
+
+ตัวอย่างที่ 3: กด GET /customers/ หรือ GET /products/
+-> จะเห็นข้อมูลที่เพิ่งเพิ่มกลับออกมาเป็น JSON ทันที และข้อมูลถูกเซฟลง database.db จริง
+
+
+================================================================================
+5. วิธีเปลี่ยนไปใช้ PostgreSQL จริงในอนาคต
+================================================================================
+เมื่อติดตั้ง PostgreSQL หรือสร้างฐานข้อมูลบน Cloud (เช่น Neon / Supabase) แล้ว:
+
+1) เปิดไฟล์ Backend/requirements.txt เอาเครื่องหมาย # หน้า psycopg[binary] ออก
+   แล้วรัน: pip install -r requirements.txt
+
+2) เปิดไฟล์ Backend/database.py เปลี่ยนจาก SQLite เป็น:
+   database_url = "postgresql+psycopg://postgres:รหัสผ่าน@localhost:5432/banchaklang"
+   engine = create_engine(database_url, echo=True)
+
+3) รันเซิร์ฟเวอร์ใหม่ด้วย fastapi dev main.py
+   ตารางทั้ง 11 ตารางจะถูกสร้างลงใน PostgreSQL ให้อัตโนมัติโดยไม่ต้องแก้ models.py หรือ main.py
+================================================================================

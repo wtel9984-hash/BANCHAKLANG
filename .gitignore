@@ -43,3 +43,11 @@ pnpm-debug.log*
 *.temp
 *.bak
 backups/
+
+# Python & FastAPI Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.db
+*.sqlite3
